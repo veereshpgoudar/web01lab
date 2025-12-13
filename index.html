@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+
+<title>Mobile Hand Tracked Particles</title>
+
+<style>
+body {
+    margin: 0;
+    overflow: hidden;
+    background: black;
+    font-family: sans-serif;
+    touch-action: none;
+}
+
+#canvas-container {
+    position: fixed;
+    inset: 0;
+}
+
+#video-container {
+    position: fixed;
+    top: 10px;
+    left: 10px;
+    width: 120px;
+    height: 90px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid rgba(255,255,255,.3);
+    transform: scaleX(-1);
+    z-index: 10;
+}
+
+video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+#ui {
+    position: fixed;
+    bottom: 15px;
+    left: 15px;
+    color: white;
+    font-size: 12px;
+    z-index: 10;
+}
+
+.key { color: cyan; font-weight: bold; }
+</style>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+
+<body>
+
+<div id="video-container">
+    <video id="input_video" autoplay playsinline muted></video>
+</div>
+
+<div id="canvas-container"></div>
+
+<div id="ui">
+    <b>Particle Morpher</b><br>
+    Move hand = Rotate<br>
+    Pinch = Color<br>
+    Fist/Open = Scale<br>
+    Shape: <span id="shape-name" class="key">Sphere</span>
+</div>
+
+<script>
+/* -------- Mobile Performance Config -------- */
+const IS_MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent);
+const PARTICLE_COUNT = IS_MOBILE ? 6000 : 15000;
+const MORPH_SPEED = 0.06;
+
+/* -------- Three.js -------- */
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 500);
+camera.position.z = 20;
+
+const renderer = new THREE.WebGLRenderer({ alpha:true, antialias: !IS_MOBILE });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.getElementById("canvas-container").appendChild(renderer.domElement);
+
+/* -------- Particles -------- */
+const geometry = new THREE.BufferGeometry();
+const pos = new Float32Array(PARTICLE_COUNT * 3);
+const col = new Float32Array(PARTICLE_COUNT * 3);
+
+for(let i=0;i<pos.length;i++){
+    pos[i]=(Math.random()-0.5)*40;
+    col[i]=1;
+}
+
+geometry.setAttribute("position", new THREE.BufferAttribute(pos,3));
+geometry.setAttribute("color", new THREE.BufferAttribute(col,3));
+
+const material = new THREE.PointsMaterial({
+    size: 0.09,
+    vertexColors:true,
+    transparent:true,
+    opacity:0.85,
+    depthTest:false
+});
+
+const particles = new THREE.Points(geometry, material);
+scene.add(particles);
+
+/* -------- Shapes -------- */
+function sphere(){
+    const t=Math.random()*Math.PI*2;
+    const p=Math.acos(2*Math.random()-1);
+    const r=10;
+    return [r*Math.sin(p)*Math.cos(t), r*Math.sin(p)*Math.sin(t), r*Math.cos(p)];
+}
+
+let targets=new Float32Array(PARTICLE_COUNT*3);
+function generate(){
+    for(let i=0;i<PARTICLE_COUNT;i++){
+        const [x,y,z]=sphere();
+        targets.set([x,y,z],i*3);
+    }
+}
+generate();
+
+/* -------- Hand Tracking -------- */
+let hx=0, hy=0, scale=1, hue=0, pinch=false;
+
+function updateColors(){
+    const c=new THREE.Color();
+    for(let i=0;i<PARTICLE_COUNT;i++){
+        c.setHSL((hue+i*0.01)%1,1,0.6);
+        geometry.attributes.color.setXYZ(i,c.r,c.g,c.b);
+    }
+    geometry.attributes.color.needsUpdate=true;
+}
+
+const hands = new Hands({
+    locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+
+hands.setOptions({
+    maxNumHands:1,
+    minDetectionConfidence:0.6,
+    minTrackingConfidence:0.6
+});
+
+hands.onResults(res=>{
+    if(!res.multiHandLandmarks) return;
+    const lm=res.multiHandLandmarks[0];
+
+    hx=(lm[9].x-0.5)*2;
+    hy=-(lm[9].y-0.5)*2;
+
+    const d=Math.hypot(lm[4].x-lm[8].x,lm[4].y-lm[8].y);
+    if(d<0.05 && !pinch){
+        hue=(hue+0.15)%1;
+        updateColors();
+        pinch=true;
+    }
+    if(d>0.07) pinch=false;
+
+    const span=Math.hypot(lm[0].x-lm[12].x,lm[0].y-lm[12].y);
+    scale=THREE.MathUtils.clamp(span*3,0.6,1.6);
+});
+
+const cam = new Camera(document.getElementById("input_video"),{
+    onFrame: async()=>{await hands.send({image: input_video});},
+    width: 320, height:240
+});
+cam.start();
+
+/* -------- Animation -------- */
+function animate(){
+    requestAnimationFrame(animate);
+
+    particles.rotation.x+=(hy-particles.rotation.x)*0.05;
+    particles.rotation.y+=(-hx-particles.rotation.y)*0.05;
+
+    const p=geometry.attributes.position.array;
+    for(let i=0;i<PARTICLE_COUNT;i++){
+        const j=i*3;
+        p[j]+=((targets[j]*scale)-p[j])*MORPH_SPEED;
+        p[j+1]+=((targets[j+1]*scale)-p[j+1])*MORPH_SPEED;
+        p[j+2]+=((targets[j+2]*scale)-p[j+2])*MORPH_SPEED;
+    }
+    geometry.attributes.position.needsUpdate=true;
+    renderer.render(scene,camera);
+}
+animate();
+
+/* -------- Resize -------- */
+addEventListener("resize",()=>{
+    camera.aspect=innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
